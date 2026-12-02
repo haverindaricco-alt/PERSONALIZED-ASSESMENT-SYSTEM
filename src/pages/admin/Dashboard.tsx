@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  RefreshCw,
   Settings2,
   Sparkles,
   Trash2,
@@ -33,6 +34,7 @@ import {
 } from "../../components/ui";
 import { supabase } from "../../lib/supabase";
 import {
+  attachRecommendation,
   deleteAllResults,
   deleteQuestion,
   deleteResults,
@@ -47,14 +49,16 @@ import {
   updateQuestion,
   updateSettings,
 } from "../../lib/supabase";
-import { canonicalAnswer } from "../../lib/answerFormat";
+import { canonicalAnswer, extractCoreAnswerKey } from "../../lib/answerFormat";
 import {
+  buildAnalysisInput,
   buildClassOverview,
   feedbackPreview,
   parseStudentAnalysis,
   statusFromPercentage,
 } from "../../lib/analysis";
-import { summarizeClass } from "../../lib/agnes";
+import { analyzeStudent, summarizeClass } from "../../lib/agnes";
+import { requestAnswerValidation } from "../../lib/validation";
 import { exportResultsToExcel } from "../../lib/exportResults";
 import { normalizeMathText } from "../../lib/mathText";
 import { formatIdDateTime, formatScore } from "../../lib/scoring";
@@ -213,9 +217,43 @@ export default function AdminDashboard() {
   const [deletingResults, setDeletingResults] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [feedbackRow, setFeedbackRow] = useState<ResultRow | null>(null);
-  const [feedbackModalTab, setFeedbackModalTab] = useState<"student" | "diagnostic">("student");
+  const [feedbackModalTab, setFeedbackModalTab] = useState<
+    "student" | "diagnostic" | "answers"
+  >("student");
+  const [reanalyzingId, setReanalyzingId] = useState<string | null>(null);
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [copiedClassSummary, setCopiedClassSummary] = useState(false);
+
+  const questionById = useMemo(
+    () => new Map(questions.map((q) => [q.id, q])),
+    [questions],
+  );
+
+  async function reanalyzeResult(row: ResultRow) {
+    setReanalyzingId(row.id);
+    setNotice(null);
+    try {
+      const validated = await requestAnswerValidation(row.id, row.token_used);
+      const latest = validated ?? row;
+      const input = buildAnalysisInput(latest, questionById);
+      const analysis = await analyzeStudent(input);
+      const raw = JSON.stringify(analysis);
+      await attachRecommendation(latest.id, latest.token_used, raw);
+      const updated: ResultRow = { ...latest, ai_recommendation: raw };
+      setResults((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item)),
+      );
+      setFeedbackRow(updated);
+      setNotice({
+        text: `Validasi dan feedback untuk ${row.student_name} berhasil diperbarui.`,
+        ok: true,
+      });
+    } catch (err) {
+      setNotice({ text: errorMessage(err), ok: false });
+    } finally {
+      setReanalyzingId(null);
+    }
+  }
 
   function copyStudentFeedback(row: ResultRow) {
     const text = formatFeedbackText(row);
@@ -747,7 +785,8 @@ export default function AdminDashboard() {
                           {q.indicator}
                         </span>
                         <span className="text-caption-strong inline-flex max-w-full items-center gap-1.5 rounded-util border border-hairline px-2.5 py-1 text-primary">
-                          Kunci <MathText text={q.answer_key} />
+                          Kunci{" "}
+                          <MathText text={extractCoreAnswerKey(q.answer_key)} />
                         </span>
 
                         <span className="flex gap-1">
@@ -1433,7 +1472,9 @@ export default function AdminDashboard() {
             <p className="text-caption mt-2 leading-relaxed text-ink-48">
               Bentuk setara seperti 2/4 dan 0,5 otomatis diterima.
               {form.answer_key.trim() &&
-                ` Bentuk baku: ${canonicalAnswer(form.answer_key)}.`}
+                ` Bentuk baku inti kunci: ${canonicalAnswer(
+                  extractCoreAnswerKey(form.answer_key),
+                )}.`}
             </p>
           </Field>
 
@@ -1544,7 +1585,25 @@ export default function AdminDashboard() {
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={reanalyzingId === feedbackRow.id}
+                    onClick={() => void reanalyzeResult(feedbackRow)}
+                    className="press inline-flex items-center gap-1.5 rounded-pill border border-hairline bg-canvas px-3 py-1.5 text-caption-strong text-primary hover:bg-pearl transition-colors shadow-xs disabled:opacity-50"
+                    title="Validasi ulang jawaban dengan Agnes AI dan perbarui feedback"
+                  >
+                    {reanalyzingId === feedbackRow.id ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="size-3.5" />
+                    )}
+                    <span>
+                      {reanalyzingId === feedbackRow.id
+                        ? "Memproses…"
+                        : "Analisis Ulang AI"}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => copyStudentFeedback(feedbackRow)}
@@ -1566,20 +1625,20 @@ export default function AdminDashboard() {
                 </div>
               </div>
 
-              {analysis && (
-                <div className="mt-4 flex border-b border-hairline gap-4">
-                  <button
-                    type="button"
-                    onClick={() => setFeedbackModalTab("student")}
-                    className={
-                      "pb-2 text-caption-strong transition-colors border-b-2 -mb-px " +
-                      (feedbackModalTab === "student"
-                        ? "border-primary text-primary"
-                        : "border-transparent text-ink-48 hover:text-ink")
-                    }
-                  >
-                    Umpan Balik untuk Siswa
-                  </button>
+              <div className="mt-4 flex flex-wrap border-b border-hairline gap-4">
+                <button
+                  type="button"
+                  onClick={() => setFeedbackModalTab("student")}
+                  className={
+                    "pb-2 text-caption-strong transition-colors border-b-2 -mb-px " +
+                    (feedbackModalTab === "student"
+                      ? "border-primary text-primary"
+                      : "border-transparent text-ink-48 hover:text-ink")
+                  }
+                >
+                  Umpan Balik untuk Siswa
+                </button>
+                {analysis && (
                   <button
                     type="button"
                     onClick={() => setFeedbackModalTab("diagnostic")}
@@ -1592,11 +1651,110 @@ export default function AdminDashboard() {
                   >
                     Laporan Diagnostik Guru
                   </button>
-                </div>
-              )}
+                )}
+                <button
+                  type="button"
+                  onClick={() => setFeedbackModalTab("answers")}
+                  className={
+                    "pb-2 text-caption-strong transition-colors border-b-2 -mb-px " +
+                    (feedbackModalTab === "answers"
+                      ? "border-primary text-primary"
+                      : "border-transparent text-ink-48 hover:text-ink")
+                  }
+                >
+                  Jawaban Siswa
+                </button>
+              </div>
 
               <div className="mt-5 max-h-[62vh] overflow-y-auto pr-1">
-                {analysis ? (
+                {feedbackModalTab === "answers" ? (
+                  <div className="flex flex-col gap-3">
+                    {(() => {
+                      const ansMap = feedbackRow.answers_json ?? {};
+                      const okMap = feedbackRow.answers_correct_json ?? {};
+                      const keyMap = feedbackRow.answers_key_json ?? {};
+                      const valMap = feedbackRow.answers_validation_json ?? {};
+                      const qids = [
+                        ...new Set([
+                          ...questions.map((q) => q.id),
+                          ...Object.keys(okMap),
+                          ...Object.keys(ansMap),
+                        ]),
+                      ].sort(
+                        (a, b) =>
+                          (questionById.get(a)?.question_number ?? 999) -
+                          (questionById.get(b)?.question_number ?? 999),
+                      );
+                      if (qids.length === 0) {
+                        return (
+                          <p className="text-caption text-ink-48">
+                            Tidak ada data jawaban untuk sesi ini.
+                          </p>
+                        );
+                      }
+                      return qids.map((qid) => {
+                        const q = questionById.get(qid);
+                        const ans = ansMap[qid];
+                        const isCorrect = okMap[qid] === true;
+                        const coreKey = extractCoreAnswerKey(
+                          q?.answer_key || keyMap[qid] || "",
+                        );
+                        const val = valMap[qid];
+                        return (
+                          <div
+                            key={qid}
+                            className="rounded-util border border-hairline bg-pearl p-4 text-caption leading-relaxed"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className="text-caption-strong text-ink">
+                                  Soal {q?.question_number ?? "·"}
+                                </span>
+                                {q?.indicator && (
+                                  <span className="rounded-chip bg-canvas px-2 py-0.5 text-primary">
+                                    {q.indicator}
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className={
+                                  "rounded-pill px-2.5 py-0.5 text-caption-strong " +
+                                  (isCorrect
+                                    ? "bg-ok/10 text-ok"
+                                    : "bg-bad/10 text-bad")
+                                }
+                              >
+                                {isCorrect ? "Benar" : "Salah"}
+                              </span>
+                            </div>
+                            {q?.question_text && (
+                              <p className="mt-2 text-ink-80">{q.question_text}</p>
+                            )}
+                            <p className="mt-2 text-ink-48">
+                              Jawaban siswa:{" "}
+                              <MathText
+                                text={ans?.trim() || "(kosong)"}
+                                className={isCorrect ? "text-ok" : "text-ink"}
+                              />
+                            </p>
+                            {coreKey && (
+                              <p className="mt-1 text-ink-48">
+                                Inti kunci:{" "}
+                                <MathText text={coreKey} className="text-ink" />
+                              </p>
+                            )}
+                            {val && (
+                              <p className="mt-1 text-ink-48">
+                                Validasi Agnes ({val.jawaban_akhir_siswa || "—"}):{" "}
+                                <span className="text-ink-80">{val.alasan}</span>
+                              </p>
+                            )}
+                          </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                ) : analysis ? (
                   feedbackModalTab === "student" ? (
                     <StudentFeedbackView
                       feedback={analysis.umpan_balik_siswa}
@@ -1701,7 +1859,9 @@ export default function AdminDashboard() {
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div className="flex items-center gap-2">
                                     <span className="text-caption-strong text-ink">
-                                      Butir {b.id_butir}
+                                      {questionById.has(b.id_butir)
+                                        ? `Soal ${questionById.get(b.id_butir)?.question_number}`
+                                        : `Butir ${b.id_butir}`}
                                     </span>
                                     <span className="rounded-chip bg-canvas px-2 py-0.5 text-primary text-caption">
                                       {b.indikator}

@@ -39,6 +39,7 @@ CREATE TABLE public.results (
     answers_json JSONB,
     answers_correct_json JSONB,
     answers_key_json JSONB,
+    answers_validation_json JSONB,
     indicator_summary_json JSONB,
     ai_recommendation TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()

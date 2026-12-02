@@ -9,6 +9,17 @@ function round3(value: number): string {
   return value.toFixed(3);
 }
 
+/** Ambil inti kunci jawaban bila admin mengisi format pembahasan panjang. */
+export function extractCoreAnswerKey(raw: string): string {
+  const text = (raw ?? "").trim();
+  if (!text) return "";
+  const match = /(?:^|[\r\n])\s*kunci\s*jawaban\s*:\s*([^\r\n]+)/i.exec(text);
+  if (match && match[1].trim()) {
+    return match[1].trim();
+  }
+  return text;
+}
+
 export function canonicalAnswer(raw: string): string {
   let s = (raw ?? "").toLowerCase();
   s = s.replace(/[\t\n\r]/g, " ").replace(/\s+/g, " ").trim();
@@ -40,7 +51,7 @@ export function canonicalAnswer(raw: string): string {
 
   if (/^-?\d+\s+\d+\/\d+$/.test(s)) {
     const match = /^(-?\d+)\s+(\d+)\/(\d+)$/.exec(s);
-    if (!match) return s.replace(/[^a-z0-9]/g, "");
+    if (!match) return s.replace(/[^a-z0-9+*\/=().^-]/g, "");
     const whole = Number(match[1]);
     const den = Number(match[3]);
     if (den === 0) return `#/${s}`;
@@ -51,5 +62,5 @@ export function canonicalAnswer(raw: string): string {
     return round3(value);
   }
 
-  return s.replace(/[^a-z0-9]/g, "");
+  return s.replace(/[^a-z0-9+*\/=().^-]/g, "");
 }

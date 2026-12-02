@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Bot, Check, X, TimerOff } from "lucide-react";
 import { Card, IndicatorBar, Reveal } from "../../components/ui";
@@ -12,6 +12,7 @@ import {
 } from "../../lib/supabase";
 import { formatIdDateTime, formatScore } from "../../lib/scoring";
 import { analyzeStudent } from "../../lib/agnes";
+import { requestAnswerValidation } from "../../lib/validation";
 import {
   buildAnalysisInput,
   parseStudentAnalysis,
@@ -19,6 +20,7 @@ import {
 import { StudentFeedbackView } from "../../components/StudentFeedbackView";
 import {
   classifyCompletion,
+  type AnswerValidationEntry,
   type ResultRow,
   type StudentAnalysis,
   type StudentQuestion,
@@ -50,6 +52,10 @@ export default function Result() {
   const [loading, setLoading] = useState(!navigateState?.row);
   const [error, setError] = useState<string | null>(null);
   const [recPending, setRecPending] = useState(false);
+  const [validationSettled, setValidationSettled] = useState(false);
+  const [validationUnavailable, setValidationUnavailable] = useState(false);
+  const [reanalyzeAfterValidation, setReanalyzeAfterValidation] = useState(false);
+  const validationTried = useRef(false);
 
   useEffect(() => {
     document.title = "Hasil Ujian — Personalized Assessment";
@@ -96,15 +102,61 @@ export default function Result() {
     };
   }, []);
 
+  /* Bila submit sempat gagal memvalidasi atau hasil lama belum divalidasi,
+     coba sekali lagi sebelum analisis disusun agar memakai status terbaru. */
+  useEffect(() => {
+    if (!result) return;
+    if (result.answers_validation_json != null) {
+      setValidationSettled(true);
+      return;
+    }
+    if (validationTried.current) return;
+    validationTried.current = true;
+    let alive = true;
+    void requestAnswerValidation(result.id, result.token_used).then((updated) => {
+      if (!alive) return;
+      if (updated) {
+        const changed = Object.values(
+          updated.answers_validation_json ?? {},
+        ).some(
+          (v) =>
+            v.diputuskan &&
+            ((v.status_awal === "salah" && v.setara) ||
+              (v.status_awal === "benar" && !v.setara)),
+        );
+        if (changed && (updated.ai_recommendation ?? "").length > 0) {
+          setReanalyzeAfterValidation(true);
+        }
+        setResult(updated);
+      } else {
+        setValidationUnavailable(true);
+      }
+      setValidationSettled(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [result]);
+
   /* Analisis langkah & umpan balik Agnes AI menyusul setelah grading
      instan (RACE-01). Data butir lengkap dikirim agar AI dapat menelusuri
      langkah, bukan hanya skor indikator. */
   useEffect(() => {
-    if (!result || !questionMapReady) return;
+    if (!result || !questionMapReady || !validationSettled) return;
     const existing = result.ai_recommendation ?? "";
     const brokenJson =
       existing.trim().startsWith("{") && !parseStudentAnalysis(existing);
-    if (existing.length > 0 && !brokenJson) return;
+    const staleFallback = existing.includes(
+      "Belum dapat dipastikan tanpa pemeriksaan langkah oleh guru.",
+    );
+    if (
+      existing.length > 0 &&
+      !brokenJson &&
+      !staleFallback &&
+      !reanalyzeAfterValidation
+    ) {
+      return;
+    }
 
     let alive = true;
     async function run() {
@@ -119,6 +171,7 @@ export default function Result() {
         /* tetap tampilkan analisis lokal walau gagal menyimpan */
       }
       if (alive) {
+        setReanalyzeAfterValidation(false);
         setResult({ ...result, ai_recommendation: raw });
         setRecPending(false);
       }
@@ -127,7 +180,7 @@ export default function Result() {
     return () => {
       alive = false;
     };
-  }, [result, questionMap, questionMapReady]);
+  }, [result, questionMap, questionMapReady, validationSettled, reanalyzeAfterValidation]);
 
   if (loading) {
     return (
@@ -308,6 +361,12 @@ export default function Result() {
           <Reveal>
             <h2 className="text-display-md text-ink">Tinjauan Jawaban</h2>
           </Reveal>
+          {validationUnavailable && (
+            <p className="text-caption mt-3 text-ink-48">
+              Validasi kesetaraan Agnes AI belum tersedia. Jawaban dinilai
+              dengan pencocokan bentuk baku.
+            </p>
+          )}
 
           <div className="mt-8 flex flex-col">
             {buildReviewRows(result, questionMap).map((row) => (
@@ -343,6 +402,39 @@ export default function Result() {
                         <p className="text-caption text-ink-48">
                           Kunci: <MathText text={row.key} className="text-ink" />
                         </p>
+                      )}
+                      {row.validation?.diputuskan &&
+                      ((row.validation.status_awal === "salah" &&
+                        row.validation.setara) ||
+                        (row.validation.status_awal === "benar" &&
+                          !row.validation.setara)) ? (
+                        <p className="text-caption w-full text-ink-48">
+                          {row.validation.setara ? (
+                            <>
+                              Agnes membaca jawaban akhirmu:{" "}
+                              <MathText
+                                text={row.validation.jawaban_akhir_siswa}
+                                className="text-ink"
+                              />{" "}
+                              — esensinya setara dengan kunci.
+                            </>
+                          ) : (
+                            <>
+                              Agnes menilai esensi jawaban ini belum setara
+                              dengan kunci.
+                              {row.validation.alasan
+                                ? ` ${row.validation.alasan}`
+                                : ""}
+                            </>
+                          )}
+                        </p>
+                      ) : (
+                        !row.isCorrect &&
+                        row.validation?.alasan && (
+                          <p className="text-caption w-full text-ink-48">
+                            Catatan Agnes: {row.validation.alasan}
+                          </p>
+                        )
                       )}
                     </div>
                   </div>
@@ -442,6 +534,7 @@ interface ReviewRow {
   isCorrect: boolean;
   yourAnswer: string;
   key?: string;
+  validation?: AnswerValidationEntry;
 }
 
 function buildReviewRows(
@@ -453,6 +546,7 @@ function buildReviewRows(
   const answerMap = result.answers_json ?? {};
   const correctMap = result.answers_correct_json ?? {};
   const keyMap = result.answers_key_json ?? {};
+  const validationMap = result.answers_validation_json ?? {};
   const rows: ReviewRow[] = [];
 
   for (const [qid, answer] of Object.entries(answerMap)) {
@@ -463,6 +557,7 @@ function buildReviewRows(
       isCorrect: correctMap[qid] === true,
       yourAnswer: answer.trim() || "—",
       key: keyMap[qid],
+      validation: validationMap[qid],
     });
   }
 

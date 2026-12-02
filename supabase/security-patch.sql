@@ -107,6 +107,7 @@ create policy "class_reports_admin_all"
 
 alter table public.results add column if not exists answers_correct_json jsonb;
 alter table public.results add column if not exists answers_key_json jsonb;
+alter table public.results add column if not exists answers_validation_json jsonb;
 
 -- Backfill lama tidak dipakai lagi: bank soal dikosongkan dan kunci
 -- sekarang berupa teks rumus, bukan huruf pilihan ganda.
@@ -189,8 +190,30 @@ begin
     return round(v, 3)::text;
   end if;
 
-  -- Sinonim teks: huruf besar/kecil dan spasi tidak dibedakan.
-  return regexp_replace(s, '[^a-z0-9]', '', 'g');
+  -- Tanda operasi dan pengelompokan dipertahankan agar y=3x-3
+  -- tidak dianggap sama dengan y=3x+3.
+  return regexp_replace(s, '[^a-z0-9+*/=().^-]', '', 'g');
+end $$;
+
+-- Ambil inti kunci jawaban bila admin mengisi format pembahasan panjang.
+create or replace function public.extract_core_answer_key(p_text text)
+returns text
+language plpgsql
+immutable
+set search_path = public
+as $$
+declare
+  m text[];
+begin
+  m := regexp_match(
+    coalesce(p_text, ''),
+    '(?:^|[\r\n])\s*kunci\s*jawaban\s*:\s*([^\r\n]+)',
+    'i'
+  );
+  if m is not null and btrim(m[1]) <> '' then
+    return btrim(m[1]);
+  end if;
+  return btrim(coalesce(p_text, ''));
 end $$;
 
 -- 5. RPC: grading server-side ---------------------------------
@@ -250,7 +273,7 @@ begin
              and btrim(coalesce(q.answer_key, '')) <> ''
              and (
                public.canonical_answer(p_answers ->> q.id::text)
-                 = public.canonical_answer(q.answer_key)
+                 = public.canonical_answer(public.extract_core_answer_key(q.answer_key))
                or exists (
                  select 1
                  from unnest(coalesce(q.answer_alternatives, '{}'::text[])) as alt
@@ -290,6 +313,100 @@ begin
               from agg), '[]'::jsonb),
     ''
   from graded
+  returning * into v_row;
+
+  return v_row;
+end $$;
+
+-- 5b. RPC: terapkan validasi kesetaraan makna dari Agnes (server saja)
+-- Hanya service_role yang boleh memanggil. Verdict AI dapat menaikkan
+-- salah->benar (keyakinan >= 0.60) atau menurunkan benar->salah
+-- (keyakinan >= 0.85); ambang diputuskan di server validator.
+create or replace function public.apply_answer_validation(
+  p_id uuid, p_token text, p_validation jsonb)
+returns public.results
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_row public.results%rowtype;
+  v_validation jsonb;
+begin
+  if current_user <> 'service_role'
+     and coalesce(current_setting('request.jwt.claims', true)::jsonb ->> 'role', '')
+       <> 'service_role' then
+    raise exception 'Validasi hanya boleh diterapkan oleh server.';
+  end if;
+  if p_id is null or p_token is null or btrim(p_token) = '' then
+    raise exception 'Hasil tidak ditemukan.';
+  end if;
+  if jsonb_typeof(p_validation) is distinct from 'object' then
+    raise exception 'Format validasi tidak valid.';
+  end if;
+
+  select * into v_row
+  from public.results
+  where id = p_id and token_used = upper(btrim(p_token))
+  limit 1;
+  if v_row.id is null then
+    raise exception 'Hasil tidak ditemukan.';
+  end if;
+
+  v_validation := coalesce(v_row.answers_validation_json, '{}'::jsonb)
+                  || p_validation;
+
+  with graded as (
+    select q.indicator,
+           q.id::text as qid,
+           q.question_number,
+           case
+             when v_validation ? q.id::text
+                  and coalesce(
+                    (v_validation -> q.id::text ->> 'diputuskan')::boolean,
+                    false)
+               then coalesce(
+                 (v_validation -> q.id::text ->> 'setara')::boolean,
+                 false)
+             else coalesce(
+               (v_row.answers_correct_json ->> q.id::text)::boolean,
+               false)
+           end as ok
+    from public.questions q
+    where coalesce(v_row.answers_correct_json, '{}'::jsonb) ? q.id::text
+  ),
+  agg as (
+    select indicator,
+           count(*) as total,
+           count(*) filter (where ok) as correct,
+           min(question_number) as first_num
+    from graded
+    group by indicator
+  )
+  update public.results r
+  set score = (
+        select case when count(*) = 0 then 0
+                    else round(100.0 * count(*) filter (where ok) / count(*), 2)
+               end
+        from graded
+      ),
+      correct_count = (select count(*) filter (where ok) from graded),
+      wrong_count = (select count(*) filter (where not ok) from graded),
+      answers_correct_json = (
+        select coalesce(jsonb_object_agg(qid, ok), '{}'::jsonb) from graded
+      ),
+      indicator_summary_json = (
+        select coalesce(jsonb_agg(jsonb_build_object(
+                 'indicator', indicator,
+                 'total', total,
+                 'correct', correct,
+                 'percentage', case when total = 0 then 0
+                                    else round(100.0 * correct / total, 14) end)
+               order by first_num), '[]'::jsonb)
+        from agg
+      ),
+      answers_validation_json = v_validation
+  where r.id = p_id
   returning * into v_row;
 
   return v_row;
@@ -339,7 +456,12 @@ begin
 end $$;
 
 grant execute on function public.canonical_answer(text) to anon, authenticated;
+grant execute on function public.extract_core_answer_key(text) to anon, authenticated;
 grant execute on function public.grade_and_save(text, text, jsonb, text) to anon, authenticated;
+revoke all on function public.apply_answer_validation(uuid, text, jsonb)
+  from public, anon, authenticated;
+grant execute on function public.apply_answer_validation(uuid, text, jsonb)
+  to service_role;
 grant execute on function public.attach_recommendation(uuid, text, text) to anon, authenticated;
 grant execute on function public.get_result_for_student(uuid, text) to anon, authenticated;
 

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   buildAnalysisInput,
   buildClassOverview,
+  buildFallbackStudentAnalysis,
   feedbackPreview,
   parseClassReport,
   parseStudentAnalysis,
@@ -224,5 +225,86 @@ test("cuplikan umpan balik memakai paragraf atau pembuka", () => {
   assert.equal(
     feedbackPreview(parsed),
     "Kerja bagus! Kamu sudah memahami konsep dasar gradien.",
+  );
+});
+
+test("kunci pembahasan panjang tidak terpotong pada 160 karakter", () => {
+  const longKey =
+    "Pembahasan Soal 5\nKunci Jawaban: 4\nRumus Utama: Pada bentuk y=mx+c, gradien (m) adalah koefisien variabel x.\n" +
+    "Langkah Penyelesaian: Persamaan dari soal adalah y=4x+12. Karena koefisien variabel y sudah bernilai 1, maka gradien m=4.";
+  const input = buildAnalysisInput(
+    makeResult({
+      answers_json: { q1: "y=4x+12\nm=3", q2: "2" },
+      answers_key_json: { q1: longKey, q2: "2" },
+    }),
+    questionMap,
+  );
+  const item = input.daftar_butir.find((b) => b.id_butir === "q1");
+  assert.ok(item);
+  assert.equal(item.kunci_jawaban, longKey);
+  assert.equal(item.kunci_inti, "4");
+});
+
+test("buildAnalysisInput menyertakan hasil validasi Agnes dan meringkas butir kosong", () => {
+  const longKey =
+    "Pembahasan Soal 5\nKunci Jawaban: 4\nRumus Utama: Pada bentuk y=mx+c, gradien (m) adalah koefisien variabel x.\n" +
+    "Langkah Penyelesaian: Persamaan dari soal adalah y=4x+12.";
+  const input = buildAnalysisInput(
+    makeResult({
+      answers_json: { q2: "y=4x+12" },
+      answers_key_json: { q1: longKey, q2: longKey },
+      answers_validation_json: {
+        q2: {
+          setara: false,
+          keyakinan: 0.92,
+          jawaban_akhir_siswa: "y=4x+12",
+          alasan: "Soal menanyakan nilai gradien m=4, bukan persamaan garisnya.",
+          status_awal: "salah",
+          diputuskan: true,
+        },
+      },
+    }),
+    questionMap,
+  );
+  const blank = input.daftar_butir.find((b) => b.id_butir === "q1");
+  const answered = input.daftar_butir.find((b) => b.id_butir === "q2");
+  assert.equal(blank?.kunci_jawaban, "4");
+  assert.equal(
+    answered?.validasi_agnes?.alasan,
+    "Soal menanyakan nilai gradien m=4, bukan persamaan garisnya.",
+  );
+});
+
+test("fallback analisis tidak memakai kalimat menunggu pemeriksaan guru dan memakai hasil pencocokan esensi", () => {
+  const input = buildAnalysisInput(
+    makeResult({
+      answers_json: { q1: "y=4x+12", q2: "2" },
+      answers_correct_json: { q1: false, q2: true },
+      answers_key_json: { q1: "Kunci Jawaban: 4", q2: "2" },
+      answers_validation_json: {
+        q1: {
+          setara: false,
+          keyakinan: 0.95,
+          jawaban_akhir_siswa: "y=4x+12",
+          alasan: "Siswa menuliskan persamaan y=4x+12 alih-alih nilai gradien 4.",
+          status_awal: "salah",
+          diputuskan: true,
+        },
+      },
+    }),
+    questionMap,
+  );
+  const fallback = buildFallbackStudentAnalysis(input);
+  const serialized = JSON.stringify(fallback).toLowerCase();
+  assert.equal(
+    serialized.includes("belum dapat dipastikan tanpa pemeriksaan langkah oleh guru"),
+    false,
+  );
+  const perInd = fallback.umpan_balik_siswa.per_indikator ?? [];
+  assert.ok(perInd.length > 0);
+  assert.ok(
+    perInd.some((p) =>
+      p.kemungkinan_penyebab.includes("Siswa menuliskan persamaan y=4x+12"),
+    ),
   );
 });

@@ -54,6 +54,13 @@ npm run dev
   Folder `functions/` ikut terdeploy otomatis bersama output `dist`;
   browser hanya berbicara dengan `/api/agnes-proxy` dan kuota dibatasi
   8 permintaan/menit per IP.
+- **Validasi kesetaraan jawaban oleh Agnes AI**: setelah submit, browser
+  memanggil `/api/validate-answers` (Cloudflare Pages / middleware dev
+  bila `SUPABASE_URL` dan `SUPABASE_SERVICE_ROLE_KEY` diset) atau fallback
+  ke Supabase Edge Function `validate-answers` (memakai secret
+  `AGNES_API_KEY` di Supabase). Validator mengambil soal dan hasil secara
+  aman di server, memahami jawaban akhir siswa dan inti kunci jawaban,
+  lalu menerapkan verdict melalui RPC `apply_answer_validation`.
 - **Dev tanpa proxy**: isi `VITE_AGNES_API_KEY` di `.env`; aplikasi akan
   memanggil Agnes langsung saat `npm run dev` saja. Nilai ini tidak
   dimuat di build produksi.
@@ -86,11 +93,14 @@ npm run dev
   diketik sebagai teks, timer HH:MM:SS dengan auto submit, jawaban
   tersimpan ke localStorage (tahan refresh). Enter berpindah soal.
 - **Penilaian di server**: jawaban teks dikirim ke RPC `grade_and_save`
-  dan dibandingkan dengan kunci rumus serta alternatifnya setelah
-  dibakukan oleh `canonical_answer`. Huruf besar/kecil dan spasi
-  diabaikan; bentuk setara seperti `1/2`, `2/4`, dan `0,5` dianggap sama
-  (presisi tiga angka desimal). Kunci tidak pernah dikirim ke browser,
-  dan hasil tersimpan walau Agnes AI lambat.
+  sebagai pra-nilai cepat lewat `canonical_answer` (mengambil inti
+  kunci bila berformat `Kunci Jawaban: ...`). Setelah itu Agnes AI
+  memvalidasi kesetaraan makna jawaban akhir siswa dengan inti kunci
+  melalui `/api/validate-answers` atau Edge Function `validate-answers`,
+  lalu memperbarui skor dan peta indikator lewat RPC
+  `apply_answer_validation` (khusus `service_role`). Bila validasi
+  gagal/belum aktif, hasil pencocokan baku tetap dipakai. Kunci tidak
+  pernah dikirim ke browser sebelum grading.
 - **Hasil & diagnostik**: nilai skala 100, peta penguasaan indikator
   (hijau >= 75, kuning 50-74, merah < 50), umpan balik belajar Agnes AI
   per indikator yang menyusul setelah hasil tersimpan, tinjauan jawaban
@@ -100,8 +110,9 @@ npm run dev
   butir, menandai langkah pertama yang keliru, kesalahan terbawa,
   jawaban benar dengan proses yang perlu diperiksa, serta jenis
   kesalahan (konseptual, prosedural, perhitungan, atau tidak dapat
-  ditentukan). Status benar/salah tetap berasal dari server; AI tidak
-  menilai ulang kunci jawaban.
+  ditentukan). Status benar/salah berasal dari penilaian server dan
+  validasi kesetaraan oleh Agnes; AI analisis tidak menilai ulang kunci
+  jawaban.
 - **Ringkasan untuk guru**: menu admin berisi agregat penguasaan
   indikator satu kelas, pola kesalahan berulang, siswa yang perlu
   perhatian, dan laporan AI yang dapat dibuat ulang. Ringkasan

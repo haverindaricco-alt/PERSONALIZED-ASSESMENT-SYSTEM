@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { canonicalAnswer } from "../src/lib/answerFormat.ts";
+import { canonicalAnswer, extractCoreAnswerKey } from "../src/lib/answerFormat.ts";
 
 test("bentuk pecahan setara memiliki kanonik yang sama", () => {
   assert.equal(canonicalAnswer("1/2"), "0.500");
@@ -27,12 +27,29 @@ test("bilangan campuran dikenali", () => {
   assert.equal(canonicalAnswer("1 1/2"), "1.500");
 });
 
-test("rumus pecahan dengan huruf dan operasi disetarakan", () => {
-  assert.equal(
+test("rumus dengan huruf mempertahankan tanda dan pengelompokan", () => {
+  assert.equal(canonicalAnswer("(y2 - y1)/(x2 - x1)"), "(y2-y1)/(x2-x1)");
+  assert.equal(canonicalAnswer("y2-y1 / x2-x1"), "y2-y1/x2-x1");
+  assert.notEqual(
     canonicalAnswer("(y2 - y1)/(x2 - x1)"),
     canonicalAnswer("y2-y1 / x2-x1"),
   );
-  assert.equal(canonicalAnswer("y2/x2"), "y2x2");
+  assert.equal(canonicalAnswer("y2/x2"), "y2/x2");
+});
+
+test("tanda pada persamaan garis tidak dibuang", () => {
+  assert.equal(canonicalAnswer("y = 3x + 3"), canonicalAnswer("y=3x+3"));
+  assert.notEqual(canonicalAnswer("y=3x+3"), canonicalAnswer("y=3x-3"));
+});
+
+test("inti kunci diambil dari pembahasan panjang bila berlabel Kunci Jawaban", () => {
+  const fullKey = [
+    "Pembahasan Soal 5",
+    "Kunci Jawaban: 4",
+    "Rumus Utama: Pada bentuk y=mx+c, gradien (m) adalah koefisien variabel x.",
+  ].join("\n");
+  assert.equal(extractCoreAnswerKey(fullKey), "4");
+  assert.equal(extractCoreAnswerKey("y = 3x + 3"), "y = 3x + 3");
 });
 
 test("jawaban kosong menjadi kanonik kosong", () => {

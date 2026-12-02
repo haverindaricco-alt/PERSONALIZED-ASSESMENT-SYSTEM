@@ -20,6 +20,7 @@ import {
   errorMessage,
   gradeAndSave,
 } from "../../lib/supabase";
+import { requestAnswerValidation } from "../../lib/validation";
 import { formatHMS } from "../../lib/scoring";
 import {
   clearQuizBackup,
@@ -73,15 +74,18 @@ export default function Quiz() {
 
       try {
         if (!statusRef.current) statusRef.current = status ?? STATUS_DONE;
-        /* Grading di server: hasil tersimpan cepat (< 1 s), kunci
-           jawaban tidak pernah dikirim ke browser, dan rekomendasi
-           Agnes menyusul di halaman hasil (RACE-01). */
-        const row = await gradeAndSave({
+        /* Grading awal di server: hasil tersimpan cepat, lalu Agnes AI
+           memvalidasi esensi jawaban akhir. Bila validasi gagal/belum aktif,
+           hasil pencocokan baku tetap dipakai (RACE-01). */
+        let row = await gradeAndSave({
           token: session.token,
           student: session.studentName,
           answers: answersRef.current,
           status: statusRef.current,
         });
+
+        const validated = await requestAnswerValidation(row.id, session.token);
+        if (validated) row = validated;
 
         clearQuizBackup();
         navigate(
@@ -304,8 +308,8 @@ export default function Quiz() {
           <Loader2 className="size-8 animate-spin text-primary" />
           <p className="text-body-strong text-ink">Memproses hasil ujian</p>
           <p className="text-caption text-ink-48">
-            Jawabanmu sedang dinilai di server. Rekomendasi belajar dari
-            Agnes AI akan menyusul di halaman hasil.
+            Jawabanmu sedang dinilai dan dicocokkan maknanya oleh Agnes AI.
+            Proses ini bisa memakan beberapa detik.
           </p>
         </div>
       </Modal>

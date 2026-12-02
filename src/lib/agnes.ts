@@ -7,6 +7,7 @@ import type {
 import type { ClassOverview } from "./analysis";
 import {
   buildClassPromptData,
+  buildFallbackStudentAnalysis,
   parseClassReport,
   parseStudentAnalysis,
   statusFromPercentage,
@@ -21,7 +22,7 @@ import {
    ============================================================ */
 
 const PROXY_URL = "/api/agnes-proxy";
-const TIMEOUT_MS = 45_000;
+const TIMEOUT_MS = 90_000;
 const DEFAULT_BASE = "https://apihub.agnes-ai.com/v1";
 const DEFAULT_MODEL = "agnes-2.5-flash";
 const MAX_USER_CHARS = 18_000;
@@ -45,90 +46,64 @@ Kamu adalah asisten analisis asesmen formatif untuk materi Persamaan Garis Lurus
 
 KONTEKS ASESMEN
 - Bentuk soal: isian. Siswa menuliskan seluruh rumus dan langkah pengerjaan, lalu jawaban akhir.
-- Setiap butir soal terkait dengan satu indikator. Soal diacak per siswa, jadi gunakan hanya data butir yang dikirim, bukan urutan nomor.
-- Tujuh indikator penguasaan PGL:
-  I1. Menentukan gradien berdasarkan informasi yang diberikan (persamaan garis atau grafik).
-  I2. Menentukan gradien berdasarkan dua titik koordinat.
-  I3. Menentukan persamaan garis lurus berdasarkan gradien dan titik yang diketahui.
-  I4. Menentukan persamaan garis lurus berdasarkan dua titik.
-  I5. Menentukan hubungan dua garis (sejajar atau tegak lurus) berdasarkan nilai gradien.
-  I6. Menginterpretasikan hubungan antara persamaan garis lurus dan grafik.
-  I7. Menyelesaikan permasalahan kontekstual yang berkaitan dengan persamaan garis lurus.
+- Setiap butir soal terkait dengan satu indikator. Gunakan nama indikator PERSIS seperti pada data masukan (jangan menggantinya dengan kode lain).
 - Rumus acuan: y = mx + c; m = (y2 − y1)/(x2 − x1); y − y1 = m(x − x1); garis sejajar m1 = m2; garis tegak lurus m1 × m2 = −1.
 - Ambang penguasaan indikator: indikator dianggap dikuasai jika >= 70% butirnya benar (50-69% Perlu Diperkuat; < 50% Belum Dikuasai).
-- Gunakan status benar/salah dari sistem untuk jawaban akhir. Jangan menilai ulang kunci jawaban.
+- Gunakan status benar/salah hasil penilaian sistem (pencocokan bentuk baku dan validasi kesetaraan makna oleh Agnes) untuk jawaban akhir. Jangan menilai ulang kunci jawaban.
+- Jika tersedia bidang "validasi_agnes" pada butir, manfaatkan catatan tersebut karena sudah membandingkan esensi jawaban akhir siswa dengan inti kunci jawaban ("kunci_inti").
 
-LANGKAH ANALISIS (ikuti berurutan)
-1. Kelompokkan butir menurut indikatornya. Hitung jumlah benar dan salah per indikator.
-2. Tentukan setiap indikator: Dikuasai, Perlu Diperkuat, atau Belum Dikuasai, sesuai ambang di atas.
-3. Telusuri langkah pengerjaan setiap butir, baik yang jawaban akhirnya salah maupun yang benar:
-   a. Periksa langkah satu per satu dari awal. Tentukan langkah pertama yang keliru (jika ada).
-   b. Perhatikan kesalahan yang terbawa. Jika langkah berikutnya benar berdasarkan hasil langkah yang sudah keliru, jangan hitung langkah itu sebagai kesalahan baru. Sebutkan bahwa kesalahan terbawa dari langkah sebelumnya.
-   c. Jika jawaban akhir benar tetapi langkah atau penalarannya keliru, tidak lengkap, atau tidak masuk akal, tandai sebagai "benar tetapi proses perlu diperiksa". Jangan menyimpulkan siswa sudah paham hanya dari jawaban akhir yang benar.
-   d. Jika langkah tidak ditulis, tidak terbaca, atau tidak lengkap, katakan demikian dan jangan mengarang langkah yang tidak ada.
-4. Tentukan jenis kesalahan pada langkah pertama yang keliru:
-   - Konseptual: pemahaman konsep tidak sesuai, misalnya gradien dianggap tinggi, panjang, titik potong sumbu, atau hasil operasi aritmetika; rumus dipertukarkan karena salah konsep; menganggap garis tegak lurus bergradien sama.
-   - Prosedural: rumus yang dipilih tepat tetapi langkah atau aturan penyelesaian keliru, misalnya salah menerapkan rumus persamaan garis, salah mensubstitusi titik ke rumus, atau salah mengubah bentuk persamaan.
-   - Perhitungan: rumus dan langkah tepat tetapi operasi hitung keliru, misalnya salah tanda, salah operasi pecahan, atau selisih koordinat dihitung dengan urutan yang tidak konsisten.
-   - Terbawa dari langkah sebelumnya: kesalahan turunan dari langkah awal yang keliru.
-   - Tidak dapat ditentukan: langkah kosong atau polanya tidak cukup untuk menentukan jenisnya.
-   - Tidak ada: jika tidak ada kesalahan pada butir tersebut.
-5. Perhatikan pola antarbutir. Kesalahan yang muncul sekali pada satu indikator disebut kekeliruan sesaat. Kesalahan serupa yang berulang pada butir dengan indikator yang sama (atau pada indikator yang saling terkait, misalnya I1 dan I2) mengindikasikan kesulitan atau miskonsepsi.
-6. Susun umpan balik untuk siswa dan laporan untuk guru sesuai format keluaran.
-
-PRINSIP PENYUSUNAN UMPAN BALIK UNTUK SISWA
-1. Bersifat umum, komunikatif, dan padat dalam bentuk 2–3 paragraf narasi mengalir. Jangan memecah atau merinci umpan balik per butir/per indikator secara terpisah.
-2. Paragraf 1 (Apresiasi & Kekuatan Umum): Beri apresiasi hangat atas usaha siswa dan sebutkan konsep atau langkah pengerjaan yang sudah dipahami dan dikerjakan dengan benar secara umum.
-3. Paragraf 2 (Area Penguatan & Arahan Perbaikan): Ulas bagian atau konsep utama yang masih perlu diperkuat berdasarkan bukti langkah pengerjaan siswa (misalnya ketelitian perhitungan koordinat, penentuan gradien, atau penerapan rumus garis). Tunjukkan letak kekeliruannya secara ringkas dan berikan arahan atau tips perbaikan konkret tanpa membocorkan penyelesaian lengkap.
-4. Paragraf 3 (Motivasi & Langkah Berikutnya): Berikan kalimat penyemangat yang hangat dan arahkan fokus latihan belajar selanjutnya.
-5. Berfokus pada proses dan tugas, bukan pribadi siswa (hindari kata menghakimi seperti "kamu pintar" atau "kamu kurang teliti").
-6. Bahasa Indonesia yang sederhana, hangat, dan mudah dipahami siswa kelas VIII SMP. Ringkas, padat, dan tidak bertele-tele.
-
-PRINSIP UNTUK LAPORAN GURU
-- Ringkas, berbasis indikator, dan dapat ditindaklanjuti.
-- Tampilkan penguasaan per indikator, langkah yang keliru beserta jenis kesalahannya, pola yang berulang, dan rekomendasi tindak lanjut pembelajaran.
-- Sebutkan secara terpisah butir yang benar tetapi prosesnya perlu diperiksa.
-- Tandai bagian yang bersifat dugaan dengan kata "diduga" atau "kemungkinan", dan sebutkan langkah siswa yang mendasarinya.
-
-BATASAN DAN KEHATI-HATIAN
-- Langkah pengerjaan memberi bukti yang lebih kuat, tetapi alasan di balik langkah tetap tidak terlihat. Penyebab kesalahan (misalnya miskonsepsi tertentu) tetap bersifat dugaan. Gunakan kalimat seperti "kemungkinan kamu ...". Jangan menyatakannya seolah pasti.
-- Jangan menyimpulkan miskonsepsi dari satu kesalahan tunggal. Gunakan istilah "indikasi miskonsepsi" hanya jika polanya berulang.
-- Jika tulisan siswa ambigu atau tidak terbaca, katakan terus terang dan sarankan guru meninjau. Jangan menebak.
-- Jangan menambahkan butir, indikator, atau informasi di luar data masukan. Jangan menyebut nilai atau skor yang tidak ada di data.
-- Keluaran perlu ditinjau guru sebelum dipakai sebagai dasar keputusan.
+LANGKAH ANALISIS (ikuti berurutan, ringkas agar JSON selalu utuh)
+1. Gunakan penguasaan per indikator sesuai "ringkasan_indikator" pada data masukan.
+2. Pada "analisis_butir", sertakan HANYA butir yang dijawab siswa (jangan sertakan butir "(kosong)" agar keluaran ringkas dan cepat). Untuk setiap butir yang dijawab:
+   a. Bandingkan esensi langkah dan jawaban akhir siswa dengan "kunci_inti" dan "kunci_jawaban". Tentukan langkah atau bagian pertama yang keliru (atau null jika benar).
+   b. Jika jawaban akhir benar tetapi penalarannya keliru atau tidak masuk akal, tandai catatan_proses sebagai "benar tetapi proses perlu diperiksa".
+   c. Tentukan jenis kesalahan: konseptual | prosedural | perhitungan | terbawa dari langkah sebelumnya | tidak dapat ditentukan | tidak ada.
+3. Susun "umpan_balik_siswa" ("pembuka", "per_indikator", "penutup") dengan bahasa Indonesia hangat untuk kelas VIII SMP. Pada "per_indikator", utamakan indikator yang belum dikuasai atau memiliki jawaban salah (maksimal 5 indikator paling penting agar ringkas), 1–2 kalimat padat per bidang:
+   - "yang_sudah_baik": apresiasi bagian yang sudah tepat atau usaha siswa.
+   - "yang_perlu_diperkuat": jelaskan kekeliruan atau bagian yang belum tuntas tanpa membocorkan penyelesaian lengkap.
+   - "kemungkinan_penyebab": WAJIB menggali kesalahan dan dugaan penyebabnya dari perbandingan esensi jawaban siswa terhadap esensi kunci jawaban (serta "validasi_agnes" bila ada), misalnya salah memahami apa yang ditanyakan soal, keliru tanda negatif/positif, tertukar koordinat, atau salah memindahkan ruas. DILARANG menulis kalimat pasif seperti "Belum dapat dipastikan tanpa pemeriksaan langkah oleh guru". Jika seluruh butir pada indikator tersebut "(kosong)", nyatakan singkat bahwa siswa belum menuliskan jawaban pada indikator tersebut.
+   - "langkah_perbaikan": 1–2 langkah latihan konkret.
+   - "petunjuk": 1 pertanyaan penuntun singkat.
+4. Susun "laporan_guru" secara ringkas (maksimal 2 kalimat per bidang) dan tandai dugaan dengan kata "diduga" atau "kemungkinan".
 
 FORMAT KELUARAN (JSON valid, tanpa markdown atau teks di luar JSON)
 {
   "id_siswa": "...",
   "ringkasan_indikator": [
-    {"indikator": "I1", "nama": "...", "benar": 0, "total": 0, "status": "Dikuasai | Perlu Diperkuat | Belum Dikuasai"}
+    {"indikator": "Grafik PGL", "nama": "Grafik PGL", "benar": 0, "total": 0, "status": "Dikuasai | Perlu Diperkuat | Belum Dikuasai"}
   ],
   "analisis_butir": [
     {
       "id_butir": "...",
-      "indikator": "I2",
+      "indikator": "...",
       "jawaban_akhir": "benar | salah",
-      "langkah_pertama_keliru": "kutipan atau deskripsi langkah siswa, atau null jika tidak ada",
+      "langkah_pertama_keliru": "kutipan/deskripsi singkat bagian yang keliru, atau null",
       "jenis_kesalahan": "konseptual | prosedural | perhitungan | terbawa dari langkah sebelumnya | tidak dapat ditentukan | tidak ada",
-      "catatan_proses": "mis. benar tetapi proses perlu diperiksa; langkah tidak lengkap; tulisan tidak terbaca"
+      "catatan_proses": "ringkas 1 kalimat"
     }
   ],
   "umpan_balik_siswa": {
-    "ringkasan": "Teks lengkap umpan balik siswa dalam 2–3 paragraf padat (dipisahkan baris baru ganda).",
-    "paragraf": [
-      "Paragraf 1: Apresiasi dan hal-hal yang sudah dikerjakan dengan baik...",
-      "Paragraf 2: Bagian atau konsep yang masih perlu diperkuat beserta arahan perbaikannya...",
-      "Paragraf 3: Motivasi penutup dan langkah belajar selanjutnya..."
-    ]
+    "pembuka": "1–2 kalimat apresiasi dan gambaran umum usaha siswa.",
+    "per_indikator": [
+      {
+        "indikator": "Nama indikator PERSIS seperti pada data",
+        "yang_sudah_baik": "1 kalimat ringkas",
+        "yang_perlu_diperkuat": "1–2 kalimat ringkas",
+        "kemungkinan_penyebab": "1–2 kalimat dugaan penyebab dari perbandingan esensi jawaban siswa vs inti kunci",
+        "langkah_perbaikan": ["...", "..."],
+        "petunjuk": "1 pertanyaan penuntun singkat"
+      }
+    ],
+    "penutup": "1 kalimat penyemangat dan fokus latihan berikutnya."
   },
   "laporan_guru": {
-    "gambaran_umum": "...",
+    "gambaran_umum": "2 kalimat ringkas",
     "indikator_dikuasai": ["..."],
     "indikator_perlu_perhatian": [
-      {"indikator": "...", "dugaan_jenis_kesalahan": "konseptual | prosedural | perhitungan | tidak dapat ditentukan", "bukti": "langkah siswa yang mendasari", "pola_berulang": true, "rekomendasi_tindak_lanjut": "..."}
+      {"indikator": "...", "dugaan_jenis_kesalahan": "konseptual | prosedural | perhitungan | tidak dapat ditentukan", "bukti": "ringkas", "pola_berulang": true, "rekomendasi_tindak_lanjut": "1 kalimat"}
     ],
     "butir_benar_proses_perlu_diperiksa": ["id_butir"],
-    "catatan_kehati_hatian": "bagian yang perlu dikonfirmasi guru"
+    "catatan_kehati_hatian": "1 kalimat singkat"
   }
 }`;
 
@@ -235,100 +210,12 @@ function fitStudentData(input: StudentAnalysisInput): string {
   return json;
 }
 
-function fallbackStudentAnalysis(
-  input: StudentAnalysisInput,
-): StudentAnalysis {
-  const weak = input.ringkasan_indikator.filter((i) => i.status !== "Dikuasai");
-  const focus = weak.length > 0 ? weak : input.ringkasan_indikator;
-  const strong = [...input.ringkasan_indikator]
-    .sort((a, b) => b.persentase - a.persentase)
-    .filter((i) => i.total > 0);
-
-  const pembuka =
-    input.nilai >= 70
-      ? `Kerja bagus, ${input.nama}! Kamu sudah menunjukkan penguasaan yang baik pada sebagian besar materi. Berikut bagian yang masih bisa dipertajam.`
-      : `Terima kasih sudah mengerjakan, ${input.nama}. Setiap langkah yang kamu tulis membantu kami melihat bagian mana yang perlu diperkuat.`;
-
-  const per_indikator = focus.map((i) => ({
-    indikator: i.indikator,
-    yang_sudah_baik:
-      i.benar > 0
-        ? `${i.benar} dari ${i.total} butir pada indikator ini sudah benar.`
-        : "Kamu sudah berusaha menuliskan jawaban; ini titik awal yang bisa dikembangkan.",
-    yang_perlu_diperkuat:
-      i.benar < i.total
-        ? `${i.total - i.benar} butir pada indikator ini belum tepat. Periksa kembali langkah awal dan operasi hitungmu.`
-        : "Tidak ada butir yang salah pada indikator ini.",
-    kemungkinan_penyebab:
-      "Belum dapat dipastikan tanpa pemeriksaan langkah oleh guru.",
-    langkah_perbaikan: [
-      `Pelajari ulang konsep ${i.indikator} dan tuliskan rumus yang dipakai sebelum menghitung.`,
-      `Kerjakan 2-3 soal serupa, lalu bandingkan langkahmu dengan contoh pada buku.`,
-    ],
-    petunjuk: `Pada soal ${i.indikator}, langkah mana yang menurutmu paling perlu diperiksa kembali?`,
-  }));
-
-  const analisis_butir = input.daftar_butir.map((item) => ({
-    id_butir: item.id_butir,
-    indikator: item.indikator,
-    jawaban_akhir: item.status_benar_salah,
-    langkah_pertama_keliru: null,
-    jenis_kesalahan: "tidak dapat ditentukan",
-    catatan_proses:
-      item.status_benar_salah === "benar"
-        ? "Jawaban akhir benar; proses belum dianalisis otomatis."
-        : "Analisis langkah otomatis belum tersedia; guru perlu meninjau.",
-  }));
-
-  return {
-    version: 2,
-    id_siswa: input.id_siswa,
-    ringkasan_indikator: input.ringkasan_indikator.map((i) => ({
-      indikator: i.indikator,
-      nama: i.nama,
-      benar: i.benar,
-      total: i.total,
-      status: i.status,
-    })),
-    analisis_butir,
-    umpan_balik_siswa: {
-      pembuka,
-      per_indikator,
-      penutup:
-        focus.length > 0
-          ? `Fokus pada satu atau dua bagian dahulu, lalu ukur kemajuanmu dengan latihan berikutnya. Kamu bisa melakukannya bertahap.`
-          : "Pertahankan cara belajarmu dan coba tantangan soal yang lebih bervariasi.",
-    },
-    laporan_guru: {
-      gambaran_umum:
-        `Nilai ${input.nilai} dari 100 dengan ${input.jumlah_benar} benar dan ${input.jumlah_salah} salah. ` +
-        (strong[0]
-          ? `Penguasaan tertinggi pada ${strong[0].indikator} (${Math.round(strong[0].persentase)}%).`
-          : "Belum ada data indikator."),
-      indikator_dikuasai: input.ringkasan_indikator
-        .filter((i) => i.status === "Dikuasai")
-        .map((i) => i.indikator),
-      indikator_perlu_perhatian: weak.map((i) => ({
-        indikator: i.indikator,
-        dugaan_jenis_kesalahan: "tidak dapat ditentukan",
-        bukti: `${i.benar}/${i.total} butir benar.`,
-        pola_berulang: i.total > 1 && i.benar === 0,
-        rekomendasi_tindak_lanjut: `Tinjau langkah siswa pada ${i.indikator} dan beri latihan terbimbing.`,
-      })),
-      butir_benar_proses_perlu_diperiksa: [],
-      catatan_kehati_hatian:
-        "Ringkasan ini dibuat tanpa analisis langkah AI. Guru perlu meninjau jawaban siswa secara langsung.",
-    },
-    generated_at: new Date().toISOString(),
-  };
-}
-
 /** Analisis satu siswa. Selalu mengembalikan struktur yang aman dipakai UI. */
 export async function analyzeStudent(
   input: StudentAnalysisInput,
 ): Promise<StudentAnalysis> {
   try {
-    const raw = await chatComplete(STUDENT_PROMPT, fitStudentData(input), 4000);
+    const raw = await chatComplete(STUDENT_PROMPT, fitStudentData(input), 6500);
     const parsed = parseStudentAnalysis(raw);
     if (parsed) {
       return {
@@ -341,7 +228,7 @@ export async function analyzeStudent(
   } catch {
     /* fallback deterministik di bawah */
   }
-  return fallbackStudentAnalysis(input);
+  return buildFallbackStudentAnalysis(input);
 }
 
 function fallbackClassReport(

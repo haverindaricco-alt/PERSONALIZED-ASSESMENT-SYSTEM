@@ -1,3 +1,4 @@
+import { extractCoreAnswerKey } from "./answerFormat.ts";
 import type {
   ClassPattern,
   ClassReport,
@@ -53,6 +54,7 @@ export function buildAnalysisInput(
   const answerMap = result.answers_json ?? {};
   const correctMap = result.answers_correct_json ?? {};
   const keyMap = result.answers_key_json ?? {};
+  const validationMap = result.answers_validation_json ?? {};
   /* Sertakan butir yang tidak dijawab (ada di peta benar/salah server)
      agar AI dapat menandainya sebagai "tidak dapat ditentukan". */
   const qids = [...new Set([...Object.keys(correctMap), ...Object.keys(answerMap)])];
@@ -61,6 +63,10 @@ export function buildAnalysisInput(
     .map((qid) => {
       const q = questionMap.get(qid);
       const answer = answerMap[qid];
+      const hasAnswer = Boolean(answer?.trim());
+      const fullKey = keyMap[qid]?.trim() || "";
+      const coreKey = extractCoreAnswerKey(fullKey);
+      const val = validationMap[qid];
       return {
         qid,
         number: q?.question_number ?? 0,
@@ -69,14 +75,26 @@ export function buildAnalysisInput(
           indikator: q?.indicator?.trim() || "Umum",
           teks_soal: limit(
             q?.question_text?.trim() || "(Soal tidak tersedia di bank.)",
-            400,
+            280,
           ),
-          kunci_jawaban: limit(keyMap[qid]?.trim() || "", 160),
+          kunci_inti: limit(coreKey, 200),
+          kunci_jawaban: hasAnswer
+            ? limit(fullKey, 700)
+            : limit(coreKey, 200),
           jawaban_siswa: limit(answer?.trim() || "(kosong)", 1200),
           status_benar_salah:
             correctMap[qid] === true
               ? ("benar" as const)
               : ("salah" as const),
+          ...(val
+            ? {
+                validasi_agnes: {
+                  jawaban_akhir_siswa: limit(val.jawaban_akhir_siswa, 200),
+                  setara: val.setara,
+                  alasan: limit(val.alasan, 260),
+                },
+              }
+            : {}),
         },
       };
     })
@@ -484,6 +502,134 @@ export function parseClassReport(
       .map((s) => text(s))
       .filter(Boolean),
     catatan_kehati_hatian: text(o.catatan_kehati_hatian),
+    generated_at: new Date().toISOString(),
+  };
+}
+
+/** Fallback deterministik bila Agnes AI tidak dapat dijangkau.
+    Tetap memanfaatkan hasil pencocokan esensi jawaban siswa vs inti kunci. */
+export function buildFallbackStudentAnalysis(
+  input: StudentAnalysisInput,
+): StudentAnalysis {
+  const weak = input.ringkasan_indikator.filter((i) => i.status !== "Dikuasai");
+  const focus = weak.length > 0 ? weak : input.ringkasan_indikator;
+  const strong = [...input.ringkasan_indikator]
+    .sort((a, b) => b.persentase - a.persentase)
+    .filter((i) => i.total > 0);
+
+  const pembuka =
+    input.nilai >= 70
+      ? `Kerja bagus, ${input.nama}! Kamu sudah menunjukkan penguasaan yang baik pada sebagian besar materi. Berikut bagian yang masih bisa dipertajam.`
+      : `Terima kasih sudah mengerjakan, ${input.nama}. Setiap jawaban yang kamu tulis membantu memetakan bagian mana yang perlu diperkuat.`;
+
+  const per_indikator = focus.map((i) => {
+    const items = input.daftar_butir.filter((b) => b.indikator === i.indikator);
+    const wrongItems = items.filter((b) => b.status_benar_salah === "salah");
+    const answeredWrong = wrongItems.filter(
+      (b) => b.jawaban_siswa && b.jawaban_siswa !== "(kosong)",
+    );
+    const validationReasons = answeredWrong
+      .map((b) => b.validasi_agnes?.alasan?.trim())
+      .filter((s): s is string => Boolean(s));
+
+    let kemungkinan_penyebab: string;
+    if (wrongItems.length === 0) {
+      kemungkinan_penyebab =
+        "Semua butir pada indikator ini sudah sesuai dengan esensi kunci jawaban.";
+    } else if (validationReasons.length > 0) {
+      kemungkinan_penyebab = `Berdasarkan pencocokan esensi jawaban terhadap inti kunci: ${validationReasons
+        .slice(0, 2)
+        .join(" ")}`;
+    } else if (answeredWrong.length > 0) {
+      const sample = answeredWrong[0];
+      const core = sample.kunci_inti || extractCoreAnswerKey(sample.kunci_jawaban);
+      kemungkinan_penyebab =
+        `Jawaban yang kamu tulis ("${limit(sample.jawaban_siswa, 60)}") belum cocok dengan esensi inti kunci` +
+        (core ? ` ("${limit(core, 40)}")` : "") +
+        `; kemungkinan terjadi kekeliruan dalam menentukan nilai akhir, tanda negatif/positif, atau langkah substitusi.`;
+    } else {
+      kemungkinan_penyebab =
+        "Belum ada jawaban yang dituliskan pada butir indikator ini sehingga penguasaan konsep maupun letak kesalahannya belum tampak.";
+    }
+
+    return {
+      indikator: i.indikator,
+      yang_sudah_baik:
+        i.benar > 0
+          ? `${i.benar} dari ${i.total} butir pada indikator ini sudah sesuai dengan esensi kunci.`
+          : answeredWrong.length > 0
+            ? "Kamu sudah berusaha menuliskan jawaban pada indikator ini; ini titik awal yang bisa dikembangkan."
+            : "Kamu dapat memulai indikator ini dari memahami rumus dasarnya terlebih dahulu.",
+      yang_perlu_diperkuat:
+        i.benar < i.total
+          ? `${i.total - i.benar} butir pada indikator ini belum tepat. Periksa kembali kesesuaian jawaban akhirmu dengan pertanyaan soal.`
+          : "Tidak ada butir yang salah pada indikator ini.",
+      kemungkinan_penyebab,
+      langkah_perbaikan: [
+        `Pelajari ulang konsep ${i.indikator} dan tuliskan rumus yang dipakai sebelum menghitung.`,
+        `Kerjakan 2–3 soal serupa, lalu periksa kembali tanda, substitusi, dan jawaban akhir yang diminta soal.`,
+      ],
+      petunjuk: `Pada soal ${i.indikator}, bagian mana dari langkah atau jawaban akhirmu yang berbeda dengan yang diminta soal?`,
+    };
+  });
+
+  const analisis_butir = input.daftar_butir.map((item) => ({
+    id_butir: item.id_butir,
+    indikator: item.indikator,
+    jawaban_akhir: item.status_benar_salah,
+    langkah_pertama_keliru:
+      item.status_benar_salah === "salah" && item.validasi_agnes?.alasan
+        ? item.validasi_agnes.alasan
+        : null,
+    jenis_kesalahan: "tidak dapat ditentukan",
+    catatan_proses:
+      item.status_benar_salah === "benar"
+        ? "Esensi jawaban akhir sesuai dengan kunci."
+        : item.validasi_agnes?.alasan ||
+          (item.jawaban_siswa === "(kosong)"
+            ? "Tidak dijawab."
+            : "Jawaban belum sesuai dengan esensi inti kunci."),
+  }));
+
+  return {
+    version: 2,
+    id_siswa: input.id_siswa,
+    ringkasan_indikator: input.ringkasan_indikator.map((i) => ({
+      indikator: i.indikator,
+      nama: i.nama,
+      benar: i.benar,
+      total: i.total,
+      status: i.status,
+    })),
+    analisis_butir,
+    umpan_balik_siswa: {
+      pembuka,
+      per_indikator,
+      penutup:
+        focus.length > 0
+          ? `Fokus pada satu atau dua bagian dahulu, lalu ukur kemajuanmu dengan latihan berikutnya. Kamu bisa melakukannya bertahap.`
+          : "Pertahankan cara belajarmu dan coba tantangan soal yang lebih bervariasi.",
+    },
+    laporan_guru: {
+      gambaran_umum:
+        `Nilai ${input.nilai} dari 100 dengan ${input.jumlah_benar} benar dan ${input.jumlah_salah} salah. ` +
+        (strong[0]
+          ? `Penguasaan tertinggi pada ${strong[0].indikator} (${Math.round(strong[0].persentase)}%).`
+          : "Belum ada data indikator."),
+      indikator_dikuasai: input.ringkasan_indikator
+        .filter((i) => i.status === "Dikuasai")
+        .map((i) => i.indikator),
+      indikator_perlu_perhatian: weak.map((i) => ({
+        indikator: i.indikator,
+        dugaan_jenis_kesalahan: "tidak dapat ditentukan",
+        bukti: `${i.benar}/${i.total} butir benar.`,
+        pola_berulang: i.total > 1 && i.benar === 0,
+        rekomendasi_tindak_lanjut: `Tinjau jawaban siswa pada ${i.indikator} dan beri latihan terbimbing.`,
+      })),
+      butir_benar_proses_perlu_diperiksa: [],
+      catatan_kehati_hatian:
+        "Ringkasan ini disusun dari hasil pencocokan esensi jawaban dan skor sistem; guru tetap dapat meninjau detail langkah siswa.",
+    },
     generated_at: new Date().toISOString(),
   };
 }

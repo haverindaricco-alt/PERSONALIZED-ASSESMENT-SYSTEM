@@ -35,6 +35,16 @@ export interface IndicatorSummary {
 /** Jawaban siswa berdasarkan id soal, berupa teks yang diketik. */
 export type AnswerMap = Record<string, string>;
 
+/** Verdict kesetaraan makna dari Agnes AI untuk satu butir. */
+export interface AnswerValidationEntry {
+  setara: boolean;
+  keyakinan: number;
+  jawaban_akhir_siswa: string;
+  alasan: string;
+  status_awal: "benar" | "salah";
+  diputuskan: boolean;
+}
+
 export interface ResultRow {
   id: string;
   student_name: string;
@@ -49,6 +59,8 @@ export interface ResultRow {
   answers_correct_json: Record<string, boolean> | null;
   /** Peta id soal -> teks kunci (rumus) untuk soal yang dijawab. */
   answers_key_json: Record<string, string> | null;
+  /** Peta id soal -> verdict kesetaraan Agnes AI (bila sudah divalidasi). */
+  answers_validation_json?: Record<string, AnswerValidationEntry> | null;
   indicator_summary_json: IndicatorSummary[] | null;
   /** JSON StudentAnalysis (versi 2) atau teks rekomendasi lama. */
   ai_recommendation: string | null;
@@ -66,9 +78,15 @@ export interface AnalysisItemInput {
   id_butir: string;
   indikator: string;
   teks_soal: string;
+  kunci_inti?: string;
   kunci_jawaban: string;
   jawaban_siswa: string;
   status_benar_salah: "benar" | "salah";
+  validasi_agnes?: {
+    jawaban_akhir_siswa: string;
+    setara: boolean;
+    alasan: string;
+  };
 }
 
 export interface StudentAnalysisInput {

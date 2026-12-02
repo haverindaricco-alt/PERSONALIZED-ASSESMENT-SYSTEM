@@ -82,7 +82,7 @@ export async function onRequestPost({ request, env }) {
       : 0.3;
   const max_tokens =
     typeof body.max_tokens === "number"
-      ? Math.min(4096, Math.max(16, Math.trunc(body.max_tokens)))
+      ? Math.min(8192, Math.max(16, Math.trunc(body.max_tokens)))
       : 350;
 
   try {
